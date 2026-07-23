@@ -15,7 +15,10 @@
 #   include <emscripten/emscripten.h>
 #   include <emscripten/html5.h>
 #   include <SDL2/SDL.h>
-#elif defined(_WINDOWS) || defined(__MINGW32__) || defined(__linux__) || defined(__ANDROID__) || defined(__RPI__)
+#elif defined(_WINDOWS) || defined(__MINGW32__) || defined(__linux__) || defined(__ANDROID__) || defined(__RPI__) || defined(__vita__)
+/* Vita still uses SDL2 (vitasdk's SDL2 has a Vita backend) for input/audio/timing;
+ * only the GL window/context creation is skipped, since vitaGL owns the GXM
+ * display itself (see GR_InitialiseGLContext). Matches REDRIVER2's platform.h:18. */
 #   include <SDL.h>
 #endif
 

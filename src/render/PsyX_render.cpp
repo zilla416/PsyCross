@@ -512,6 +512,25 @@ GrPBO		g_glOffscreenPBO;
 #if defined(RENDERER_OGL) || defined(RENDERER_OGLES)
 int GR_InitialiseGLContext(char* windowName, int fullscreen)
 {
+#if defined(__vita__)
+	/* vitaGL owns the GXM display + context internally: there is NO SDL window and
+	 * NO SDL/EGL GL context on the vitaGL path. Deliberate deviation from
+	 * REDRIVER2's __vita__ case, which builds a native EGL context for the
+	 * PVR_PSP2 driver (GR_InitialiseGLESContext). A single vglInit brings up GXM,
+	 * the runtime shader patcher and the default 960x544 framebuffer, and MUST run
+	 * before any GL call (GR_InitialiseGLExt's glGetString runs immediately after).
+	 * 0x100000 (1 MB) legacy immediate-mode pool matches the proven hello-triangle
+	 * toolchain sample. NOTE: needs libshacccg.suprx at ur0:data/ on device/Vita3K
+	 * for runtime GLSL compilation (see docs/RENDERER_STRATEGY.md section 3). */
+	(void)windowName;
+	(void)fullscreen;
+	if (!vglInit(0x100000))
+	{
+		eprinterr("vglInit failed!\n");
+		return 0;
+	}
+	return 1;
+#else
 	int windowFlags = SDL_WINDOW_OPENGL | SDL_WINDOW_RESIZABLE;
 
 #if defined(__ANDROID__)
@@ -601,6 +620,7 @@ int GR_InitialiseGLContext(char* windowName, int fullscreen)
 #endif
 
 	return 1;
+#endif	/* !__vita__ */
 }
 #endif
 
@@ -1608,19 +1628,33 @@ int GR_InitialisePSX()
 #if USE_OPENGL
 	glDepthFunc(GL_LEQUAL);
 	glEnable(GL_STENCIL_TEST);
+#if !defined(__vita__)
+	/* vitaGL has no glBlendColor (verified: absent from libvitaGL.a). The constant
+	 * color only feeds BM_ADD_QUATER_SOURCE, which the vita path approximates with
+	 * GL_SRC_ALPHA (see GR_SetBlendMode). See docs/RENDERER_STRATEGY.md. */
 	glBlendColor(0.5f, 0.5f, 0.5f, 0.25f);
+#endif
 
 	/* PC port: enable MSAA rasterisation when a multisample framebuffer was
 	 * obtained. Core profiles default this on, but enable explicitly + report
 	 * the sample count the driver actually granted (may differ from requested). */
 	if (g_cfg_msaaSamples > 0)
 	{
+#if defined(__vita__)
+		/* GLES2/vitaGL has no glEnable(GL_MULTISAMPLE): MSAA is selected at
+		 * vglInit* time (SceGxmMultisampleMode), not as a GL enable. The current
+		 * vita context is created via plain vglInit (no MSAA); if MSAA is wanted on
+		 * Vita, switch GR_InitialiseGLContext to vglInitExtended with the msaa arg.
+		 * Treat as single-sample here. */
+		g_cfg_msaaSamples = 0;
+#else
 		glEnable(GL_MULTISAMPLE);
 		int actualSamples = 0;
 		SDL_GL_GetAttribute(SDL_GL_MULTISAMPLESAMPLES, &actualSamples);
 		eprintf("*MSAA: requested %dx, got %dx\n", g_cfg_msaaSamples, actualSamples);
 		if (actualSamples <= 1)
 			g_cfg_msaaSamples = 0; /* driver gave us a single-sample buffer after all */
+#endif
 	}
 
 	// gen framebuffer
@@ -2993,7 +3027,14 @@ void GR_PostProcess(void) {}
  * fragment shader samples it. Feature is a no-op (byte-identical output)
  * when the master flag is off.
  * ---------------------------------------------------------------------- */
-#if USE_OPENGL
+/* Shadow-mapped flashlight. Cut from Vita v1 per docs/DECISIONS.md, AND it uses
+ * desktop-GL / GLES3-only calls unavailable in GLES2 / vitaGL (GL_DEPTH_COMPONENT24
+ * depth texture, GL_CLAMP_TO_BORDER + GL_TEXTURE_BORDER_COLOR, glTexParameterfv,
+ * glDrawBuffer/glReadBuffer(GL_NONE)). So on __vita__ we take the same stub path
+ * the !USE_OPENGL (headless) build uses - GR_FlashlightShadowActive() returns 0 and
+ * the ShadowPass* entry points are no-ops. (Note: this block is USE_OPENGL-gated,
+ * not OGLES_VERSION==3-gated as docs/RENDERER_ABSTRACTION.md s3 stated - corrected.) */
+#if USE_OPENGL && !defined(__vita__)
 
 static const char* s_shadowDepthShaderSrc =
 	"#ifdef VERTEX\n"
@@ -3927,7 +3968,14 @@ void GR_DumpVRAM(const char* path)
 
 void GR_SwapWindow()
 {
-#if defined(RENDERER_OGL) || defined(RENDERER_OGLES)
+#if defined(__vita__)
+	/* vitaGL presents its own GXM swapchain. GL_FALSE = do not composite a system
+	 * common-dialog overlay this frame. Replaces SDL_GL_SwapWindow on the vitaGL
+	 * path (REDRIVER2's PVR_PSP2 path uses eglSwapBuffers instead). vitaGL manages
+	 * vsync internally, so GR_UpdateSwapIntervalState stays a no-op here (it is
+	 * already guarded #if defined(RENDERER_OGL)). */
+	vglSwapBuffers(GL_FALSE);
+#elif defined(RENDERER_OGL) || defined(RENDERER_OGLES)
 	SDL_GL_SwapWindow(g_window);
 #endif
 
@@ -4040,7 +4088,13 @@ void GR_SetBlendMode(BlendMode blendMode)
 	{
 		if (g_PreviousBlendMode != BM_NONE)
 		{
+#if !defined(__vita__)
+			/* vitaGL has no glBlendColor / constant blend factor (verified: not in
+			 * libvitaGL.a). Only BM_ADD_QUATER_SOURCE consumes the constant color,
+			 * so resetting it is a no-op we can skip on Vita. See the
+			 * BM_ADD_QUATER_SOURCE case below and docs/RENDERER_STRATEGY.md. */
 			glBlendColor(1.f, 1.f, 1.f, 1.f);
+#endif
 			glDisable(GL_BLEND);
 		}
 
@@ -4056,7 +4110,9 @@ void GR_SetBlendMode(BlendMode blendMode)
 		 * where a subtractive/average prim was expected). */
 		if(g_PreviousBlendMode == BM_NONE || g_PreviousBlendMode < 0)
 		{
+#if !defined(__vita__)
 			glBlendColor(0.25f, 0.25f, 0.25f, 0.5f);
+#endif
 			glEnable(GL_BLEND);
 		}
 
@@ -4074,7 +4130,19 @@ void GR_SetBlendMode(BlendMode blendMode)
 		glBlendFunc(GL_ONE, GL_ONE);
 		break;
 	case BM_ADD_QUATER_SOURCE:
-		glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE); 
+#if defined(__vita__)
+		/* FIDELITY GAP (open item, docs/RENDERER_STRATEGY.md): the desktop path
+		 * does 0.5*src + dst via glBlendColor + GL_CONSTANT_ALPHA. vitaGL has
+		 * neither glBlendColor nor GL_CONSTANT_* factors, so this approximates the
+		 * quarter/half-source additive blend with GL_SRC_ALPHA (uses the prim's own
+		 * vertex alpha as the factor). Correct for prims whose alpha carries the
+		 * intended weight; over-bright where alpha==1. Revisit by either adding a
+		 * constant-blend path to vitaGL or folding the fixed factor into the GTE
+		 * fragment shader. Untestable until game code exists (no SH1 code yet). */
+		glBlendFunc(GL_SRC_ALPHA, GL_ONE);
+#else
+		glBlendFunc(GL_CONSTANT_ALPHA, GL_ONE);
+#endif
 		break;
 	}
 #endif

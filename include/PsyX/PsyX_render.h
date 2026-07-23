@@ -18,6 +18,12 @@
 #elif defined(__ANDROID__)
 #   define RENDERER_OGLES
 #   define OGLES_VERSION (3)
+#elif defined(__vita__)
+/* PS Vita has no GLES3 driver; both candidate backends (vitaGL, PVR_PSP2) expose
+ * GLES2. Matches REDRIVER2's proven __vita__ selection. Ported for the SH1 Vita
+ * port (was absent in this SlickAmogus/PsyCross fork - see docs/RENDERER_ABSTRACTION.md). */
+#   define RENDERER_OGLES
+#   define OGLES_VERSION (2)
 #endif
 
 #if defined(RENDERER_OGL) || defined(RENDERER_OGLES)
@@ -48,6 +54,17 @@
 
 #   define GL_GLEXT_PROTOTYPES
 
+#if defined(__vita__)
+/* vitaGL is a self-contained GL ES + EGL implementation: it declares the whole
+ * GL surface used here (glGenVertexArrays / FBO / glBlitFramebuffer / shaders)
+ * AND EGL shims itself. Pulling in <GLES2/gl2.h> or <EGL/egl.h> alongside it
+ * double-declares everything and will not compile, so on the vitaGL path we
+ * include ONLY vitaGL.h. This is the deliberate deviation from REDRIVER2's
+ * __vita__ case, which targets PVR_PSP2 and therefore DOES use the system
+ * <GLES2/gl2.h> + <EGL/egl.h>. If the PVR_PSP2 fallback is ever taken, this
+ * branch is where it would switch back to the system GLES2/EGL headers. */
+#   include <vitaGL.h>
+#else
 #if defined(USE_GLAD)
 #   include "common/glad.h"
 #else
@@ -64,6 +81,7 @@
 #endif
 
 #   include <EGL/egl.h>
+#endif
 
 #endif
 
